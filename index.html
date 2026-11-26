@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Fern-Einstieg – Anpassen</title>
-<!-- Fern-Einstieg Mini-App 1.1 (Trockenlauf). Enthaelt keine Konto- oder Tokendaten.
-     Alle Werte kommen pro Signal im Link (?d=base64url-JSON). Zurueck geht nur Telegram.WebApp.sendData an den Boten. -->
+<!-- Fern-Einstieg Mini-App 1.2 (Trockenlauf). Enthaelt keine Konto- oder Tokendaten.
+     Alle Werte kommen pro Signal im Link (?z= raw-deflate + base64url, aeltere Links ?d= base64url).
+     Zurueck geht nur Telegram.WebApp.sendData an den Boten; ATAS prueft alles selbst noch einmal. -->
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   :root {
@@ -16,21 +17,26 @@
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.35 -apple-system, "Segoe UI", Roboto, sans-serif; }
-  header { padding: 10px 12px 4px; }
+  header { padding: 8px 12px 2px; }
   h1 { font-size: 16px; margin: 0; }
   .sub { color: var(--mut); font-size: 12px; margin-top: 2px; }
-  #wrap { position: relative; margin: 6px 8px; }
-  canvas { width: 100%; height: 52vh; display: block; touch-action: none; background: #111318; border-radius: 10px; }
+  #wrap { position: relative; margin: 6px 8px 0; }
+  canvas { width: 100%; height: 58vh; display: block; touch-action: none; background: #111318; border-radius: 10px; }
+  .zoom { position: absolute; left: 8px; top: 8px; display: flex; gap: 6px; }
+  .zoom button { width: 36px; height: 32px; border-radius: 8px; border: 1px solid #3a3f48; background: rgba(34,37,43,0.85); color: #e8e8e8; font-size: 16px; }
+  .zoom button.wide { width: auto; padding: 0 9px; font-size: 13px; }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 6px 10px 0; }
-  .chip { border: 1px solid #3a3f48; background: var(--card); color: var(--fg); border-radius: 16px; padding: 6px 10px; font-size: 13px; }
+  .chip { border: 1px solid #3a3f48; background: var(--card); color: var(--fg); border-radius: 16px; padding: 5px 10px; font-size: 13px; white-space: nowrap; }
   .chip.on { border-color: var(--long); color: var(--long); }
+  .chip.lay.on { border-color: #8fb4ff; color: #8fb4ff; }
+  .lbl { color: var(--mut); font-size: 12px; align-self: center; }
   .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 8px 10px; }
   .cell { background: var(--card); border-radius: 10px; padding: 7px 8px; }
   .cell b { display: block; font-size: 16px; }
   .cell span { color: var(--mut); font-size: 11px; }
   .qty { display: flex; align-items: center; gap: 8px; padding: 0 10px; }
   .qty button { width: 40px; height: 36px; border-radius: 10px; border: 0; background: var(--card); color: var(--fg); font-size: 20px; }
-  .qty .sym { margin-left: auto; width: auto; height: 36px; padding: 0 12px; font-size: 14px; white-space: nowrap; }
+  .qty .sym { margin-left: auto; width: auto; padding: 0 12px; font-size: 14px; white-space: nowrap; }
   .warn { margin: 6px 10px; padding: 7px 9px; border-radius: 9px; background: #4a2b13; color: #ffcf99; font-size: 13px; display: none; }
   .bad { background: #4a1616; color: #ffb3b3; }
   .row { display: flex; gap: 8px; padding: 8px 10px 14px; }
@@ -38,13 +44,17 @@
   #send { background: var(--btn); color: var(--btnfg); }
   #ign { background: var(--card); color: var(--fg); }
   #dbg { white-space: pre-wrap; font-size: 11px; color: var(--mut); padding: 0 10px 10px; }
-  .hint { color: var(--mut); font-size: 12px; padding: 0 12px; }
+  .hint { color: var(--mut); font-size: 12px; padding: 4px 12px 0; }
 </style>
 </head>
 <body>
 <header><h1 id="title">Fern-Einstieg</h1><div class="sub" id="sub"></div></header>
-<div id="wrap"><canvas id="cv"></canvas></div>
-<div class="hint">Linie antippen und ziehen: <b style="color:var(--entry)">Einstieg</b>, <b style="color:var(--short)">Stop</b>, <b style="color:var(--long)">Ziel</b>.</div>
+<div id="wrap">
+  <canvas id="cv"></canvas>
+  <div class="zoom"><button id="zin">＋</button><button id="zout">－</button><button id="zauto" class="wide">Auto</button></div>
+</div>
+<div class="hint">Linie ziehen: <b style="color:var(--entry)">Einstieg</b>, <b style="color:var(--short)">Stop</b>, <b style="color:var(--long)">Ziel</b> · sonst verschieben · zwei Finger zoomen · Preisachse ziehen = Höhe</div>
+<div class="chips" id="layers"></div>
 <div class="chips" id="chips"></div>
 <div class="grid">
   <div class="cell"><span>Stop</span><b id="vStop">–</b></div>
@@ -65,44 +75,69 @@ const tg = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.p
   ? window.Telegram.WebApp : null;
 const $ = id => document.getElementById(id);
 
-function decode(s) {
+function b64bytes(s) {
   s = s.replace(/-/g, "+").replace(/_/g, "/");
   while (s.length % 4) s += "=";
   const bin = atob(s), bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return JSON.parse(new TextDecoder("utf-8").decode(bytes));
+  return bytes;
+}
+async function loadData() {
+  const q = new URLSearchParams(location.search);
+  if (q.get("z")) {
+    if (typeof DecompressionStream === "undefined") throw new Error("Diese Telegram-Version kann die Daten nicht entpacken (bitte Telegram/System-WebView aktualisieren).");
+    const stream = new Blob([b64bytes(q.get("z"))]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return JSON.parse(await new Response(stream).text());
+  }
+  if (q.get("d")) return JSON.parse(new TextDecoder("utf-8").decode(b64bytes(q.get("d"))));
+  throw new Error("Keine Signaldaten im Link.");
 }
 
 let D;
-try { D = decode(new URLSearchParams(location.search).get("d") || ""); }
-catch (e) { document.body.innerHTML = "<p style='padding:16px'>Keine gueltigen Signaldaten im Link.</p>"; throw e; }
+(async () => {
+  try { D = await loadData(); }
+  catch (e) { document.body.innerHTML = "<p style='padding:16px'>" + (e.message || e) + "</p>"; return; }
+  start();
+})();
 
+function start() {
 const dir = D.dir, tick = D.t, dec = (D.f.split(".")[1] || "").length;
 const price = k => D.p0 + k * tick;
 const fmt = k => price(k).toLocaleString("de-DE", { minimumFractionDigits: dec, maximumFractionDigits: dec });
 const usd = x => x.toLocaleString("de-DE", { maximumFractionDigits: 0 }) + " $";
+D.c = D.c || []; D.zo = D.zo || []; D.l = D.l || []; D.ds = D.ds || [];
 
 // Zustand in Ticks relativ zum vorgeschlagenen Einstieg
 const st = { e: 0, s: D.s, z: D.z, q: D.q || 0, sy: D.sy || D.w, qManual: false, preset: null };
+const lay = { pv: !!D.pv, today: D.ph ? "ph" : (D.pc ? "pc" : null), ttt: true, sd: true };
 
 // --- Kopf ---
-$("title").textContent = `${D.dir > 0 ? "🟢 LONG" : "🔴 SHORT"} ${D.i} · ${D.a === "neue_zone" ? "Neue Zone" : "Annäherung"}${D.kf ? " · ⭐ TTT" : ""}`;
+$("title").textContent = `${dir > 0 ? "🟢 LONG" : "🔴 SHORT"} ${D.i} · ${D.a === "neue_zone" ? "Neue Zone" : "Annäherung"}${D.kf ? " · ⭐ TTT" : ""}`;
 $("sub").textContent = `Signal ${D.k} · Trockenlauf` + (D.bis ? ` · gültig bis ${new Date(D.bis).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}` : "");
+
+// --- Ebenen ---
+function chip(parent, text, cls, onclick) {
+  const b = document.createElement("button"); b.className = "chip " + cls; b.textContent = text; b.onclick = onclick; parent.appendChild(b); return b;
+}
+const L = $("layers");
+const lbl = document.createElement("span"); lbl.className = "lbl"; lbl.textContent = "Anzeige:"; L.appendChild(lbl);
+const cPv = D.pv ? chip(L, "Vortag " + (D.pv.n || "Cash"), "lay", () => { lay.pv = !lay.pv; update(); }) : null;
+const cPh = D.ph ? chip(L, "Heute 24 h", "lay", () => { lay.today = lay.today === "ph" ? null : "ph"; update(); }) : null;
+const cPc = D.pc ? chip(L, "Heute Cash", "lay", () => { lay.today = lay.today === "pc" ? null : "pc"; update(); }) : null;
+const cTtt = chip(L, "TTT", "lay", () => { lay.ttt = !lay.ttt; update(); });
+const cSd = chip(L, "SD-Zonen", "lay", () => { lay.sd = !lay.sd; update(); });
 
 // --- Ziel-Voreinstellungen ---
 const presets = [["r", "R-Ziel"], ["v", "vor Gegenzone"], ["g", "Gegenzone"], ["l", "TTT-Level"]].filter(([k]) => D.zv && D.zv[k] !== null && D.zv[k] !== undefined);
 for (const [k, name] of presets) {
-  const b = document.createElement("button");
-  b.className = "chip"; b.textContent = name; b.dataset.k = k;
-  b.onclick = () => {
+  const b = chip($("chips"), name, "", () => {
     if (k === "r" && D.s) {
-      // R-Ziel immer zum aktuellen Stop: gleiches R-Vielfaches wie im Vorschlag
-      const rMult = Math.abs(D.zv.r) / Math.abs(D.s);
+      const rMult = Math.abs(D.zv.r) / Math.abs(D.s);   // R-Ziel immer zum aktuellen Stop
       st.z = st.e + dir * Math.round(rMult * Math.abs(st.e - st.s));
     } else st.z = D.zv[k];
     st.preset = k; clampAll("z"); update();
-  };
-  $("chips").appendChild(b);
+  });
+  b.dataset.k = k;
 }
 
 // --- Kontrakte (gleiche Formel wie FeSizing in FernCore.cs) ---
@@ -112,13 +147,12 @@ function contracts(stopTicks, micro) {
   if (!(per > 0) || !(D.rk > 0)) return 0;
   return Math.max(0, Math.min(Math.floor(D.rk / per + 1e-9), max));
 }
-function riskOf(stopTicks, q, micro) { return q * (stopTicks * (micro ? D.tv / 10 : D.tv) + (micro ? D.cm : D.cf)); }
+const riskOf = (stopTicks, q, micro) => q * (stopTicks * (micro ? D.tv / 10 : D.tv) + (micro ? D.cm : D.cf));
 const isMicro = () => D.mi && st.sy === D.mi;
 function autoQty() {
-  const st_ = Math.abs(st.e - st.s);
-  const full = contracts(st_, false);
+  const s_ = Math.abs(st.e - st.s), full = contracts(s_, false);
   if (full >= 1) { st.sy = D.w; st.q = full; return; }
-  if (D.mi) { const m = contracts(st_, true); if (m >= 1) { st.sy = D.mi; st.q = m; return; } }
+  if (D.mi) { const m = contracts(s_, true); if (m >= 1) { st.sy = D.mi; st.q = m; return; } }
   st.sy = D.w; st.q = 0;
 }
 
@@ -135,102 +169,195 @@ function clampAll(moved) {
   }
 }
 
-// --- Chart ---
+// --- Ansicht ---
 const cv = $("cv"), ctx = cv.getContext("2d");
-let W = 0, H = 0, lo = 0, hi = 0;
-const AX = 74;   // Breite der Preisachse rechts
-function range() {
-  const vals = [st.e, st.s, st.z, D.s, D.z];
-  for (const c of D.c) vals.push(c[1], c[2]);
-  for (const k in D.zv) if (D.zv[k] !== null) vals.push(D.zv[k]);
-  lo = Math.min(...vals); hi = Math.max(...vals);
-  const pad = Math.max(6, (hi - lo) * 0.12);
-  lo -= pad; hi += pad;
-}
-const y = k => (hi - k) / (hi - lo) * H;
-const kOf = py => Math.round(hi - py / H * (hi - lo));
+let W = 0, H = 0;
+const AX = 74;                       // Preisachse rechts
+const n = D.c.length;
+const view = { vis: Math.min(60, Math.max(10, n)), right: n, yLo: 0, yHi: 1, autoY: true };
+const cw = () => W - AX;
+const barW = () => cw() * 0.82 / view.vis;
+const xOf = i => cw() * 0.82 - (view.right - i - 0.5) * barW();
+const y = k => (view.yHi - k) / (view.yHi - view.yLo) * H;
+const kOf = py => view.yHi - py / H * (view.yHi - view.yLo);
 
+function fitY() {
+  let lo = Math.min(st.e, st.s, st.z), hi = Math.max(st.e, st.s, st.z);
+  const a = Math.max(0, Math.floor(view.right - view.vis)), b = Math.min(n, Math.ceil(view.right));
+  for (let i = a; i < b; i++) { lo = Math.min(lo, D.c[i][2]); hi = Math.max(hi, D.c[i][1]); }
+  const pad = Math.max(6, (hi - lo) * 0.10);
+  view.yLo = lo - pad; view.yHi = hi + pad;
+}
+function clampView() {
+  view.vis = Math.max(10, Math.min(Math.max(10, n), view.vis));
+  view.right = Math.max(view.vis * 0.3, Math.min(n + view.vis * 0.6, view.right));
+  const span = view.yHi - view.yLo;
+  if (span < 8) { const c = (view.yHi + view.yLo) / 2; view.yLo = c - 4; view.yHi = c + 4; }
+  if (view.autoY) fitY();
+}
 function resize() {
   const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
   cv.width = r.width * dpr; cv.height = r.height * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   W = r.width; H = r.height; draw();
 }
 
-function line(k, color, label, width, dash) {
-  const py = y(k);
-  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash || []);
-  ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(W - AX, py); ctx.stroke(); ctx.setLineDash([]);
-  if (label) {
-    ctx.fillStyle = color; ctx.fillRect(W - AX, py - 10, AX, 20);
-    ctx.fillStyle = "#111"; ctx.font = "bold 12px sans-serif"; ctx.textBaseline = "middle";
-    ctx.fillText(label, W - AX + 4, py);
+// --- Zeichnen ---
+function profile(p, anchorRight, color, colorVa) {
+  const maxW = cw() * 0.30;
+  for (let i = 0; i < p.v.length; i++) {
+    const v = p.v[i]; if (!v) continue;
+    const kLo = p.a + i * p.b - 0.5, kHi = p.a + (i + 1) * p.b - 0.5;
+    const yt = y(kHi), yb = y(kLo); if (yb < 0 || yt > H) continue;
+    const w = v / 99 * maxW, inVa = (p.a + i * p.b) <= p.h && (p.a + (i + 1) * p.b - 1) >= p.l;
+    ctx.fillStyle = inVa ? colorVa : color;
+    ctx.fillRect(anchorRight ? cw() - w : 0, yt, w, Math.max(1, yb - yt - 0.5));
   }
+  const py = y(p.p);
+  ctx.strokeStyle = colorVa; ctx.lineWidth = 2; ctx.setLineDash([]);
+  ctx.beginPath(); ctx.moveTo(anchorRight ? cw() - maxW : 0, py); ctx.lineTo(anchorRight ? cw() : maxW, py); ctx.stroke();
 }
-
+function hline(k, color, label, width) {
+  const py = y(k);
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash([]);
+  ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(cw(), py); ctx.stroke();
+  ctx.fillStyle = color; ctx.fillRect(cw(), py - 10, AX, 20);
+  ctx.fillStyle = "#111"; ctx.font = "bold 12px sans-serif"; ctx.textBaseline = "middle";
+  ctx.fillText(label, cw() + 4, py);
+}
 function draw() {
   if (!W) return;
+  const CW = cw();
   ctx.clearRect(0, 0, W, H);
-  const cw = W - AX;
-  // Zonen
-  for (const [a, b, sup] of D.zo) {
-    const y1 = y(Math.max(a, b)), y2 = y(Math.min(a, b));
-    ctx.fillStyle = sup ? "rgba(239,91,91,0.18)" : "rgba(60,207,122,0.18)";
-    ctx.fillRect(0, y1, cw, Math.max(2, y2 - y1));
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, CW, H); ctx.clip();
+  // Tageswechsel
+  ctx.strokeStyle = "rgba(255,255,255,0.10)"; ctx.setLineDash([2, 4]); ctx.lineWidth = 1;
+  for (const i of D.ds) { const x = xOf(i) - barW() / 2; if (x > 0 && x < CW) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); } }
+  ctx.setLineDash([]);
+  // Profile
+  if (lay.pv && D.pv) profile(D.pv, false, "rgba(200,200,210,0.16)", "rgba(200,200,210,0.32)");
+  if (lay.today && D[lay.today]) profile(D[lay.today], true, "rgba(90,150,255,0.22)", "rgba(90,150,255,0.45)");
+  // SD-Zonen
+  if (lay.sd) for (const [a, b, sup] of D.zo) {
+    const y1 = y(Math.max(a, b) + 0.5), y2 = y(Math.min(a, b) - 0.5);
+    ctx.fillStyle = sup ? "rgba(239,91,91,0.16)" : "rgba(60,207,122,0.16)";
+    ctx.fillRect(0, y1, CW, Math.max(2, y2 - y1));
   }
-  // TTT-Level
-  ctx.font = "10px sans-serif"; ctx.textBaseline = "bottom";
-  for (const [a, b, lab] of D.l) {
-    const py = y((a + b) / 2);
-    ctx.strokeStyle = "rgba(170,140,255,0.7)"; ctx.setLineDash([4, 4]); ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(cw, py); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle = "rgba(190,170,255,0.9)"; ctx.fillText(lab, 4, py - 1);
+  // TTT
+  if (lay.ttt) {
+    const used = [];
+    ctx.font = "10px sans-serif"; ctx.textBaseline = "bottom";
+    for (const [a, b, lab] of D.l) {
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      if (hi > lo) {
+        const y1 = y(hi + 0.5), y2 = y(lo - 0.5);
+        ctx.fillStyle = "rgba(170,140,255,0.12)"; ctx.fillRect(0, y1, CW, y2 - y1);
+        ctx.strokeStyle = "rgba(170,140,255,0.55)"; ctx.lineWidth = 1; ctx.strokeRect(0.5, y1, CW - 1, y2 - y1);
+      } else {
+        const py = y(lo);
+        ctx.strokeStyle = "rgba(170,140,255,0.75)"; ctx.setLineDash([4, 4]); ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(CW, py); ctx.stroke(); ctx.setLineDash([]);
+      }
+      const ly = y(hi + 0.5) - 1;
+      if (ly < 10 || ly > H || used.some(u => Math.abs(u - ly) < 11)) continue;
+      used.push(ly);
+      ctx.fillStyle = "rgba(200,185,255,0.95)"; ctx.fillText(lab, 4, ly);
+    }
   }
   // Kerzen
-  const n = D.c.length, slot = cw * 0.78 / Math.max(1, n), bw = Math.max(2, slot * 0.6);
-  D.c.forEach(([o, h, l, c], i) => {
-    const x = i * slot + slot / 2, up = c >= o;
+  const bw = Math.max(1, barW() * 0.62);
+  for (let i = Math.max(0, Math.floor(view.right - view.vis - 1)); i < Math.min(n, Math.ceil(view.right) + 1); i++) {
+    const [o, h, l, c] = D.c[i], x = xOf(i), up = c >= o;
     ctx.strokeStyle = ctx.fillStyle = up ? "#3ccf7a" : "#ef5b5b";
-    ctx.beginPath(); ctx.moveTo(x, y(h)); ctx.lineTo(x, y(l)); ctx.lineWidth = 1; ctx.stroke();
+    ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, y(h)); ctx.lineTo(x, y(l)); ctx.stroke();
     const t = y(Math.max(o, c)), b = y(Math.min(o, c));
     ctx.fillRect(x - bw / 2, t, bw, Math.max(1, b - t));
-  });
+  }
+  // Risiko-/Chancen-Flaeche rechts
+  const xr = CW * 0.84;
+  ctx.fillStyle = "rgba(239,91,91,0.12)"; ctx.fillRect(xr, Math.min(y(st.e), y(st.s)), CW - xr, Math.abs(y(st.e) - y(st.s)));
+  ctx.fillStyle = "rgba(60,207,122,0.12)"; ctx.fillRect(xr, Math.min(y(st.e), y(st.z)), CW - xr, Math.abs(y(st.e) - y(st.z)));
+  ctx.restore();
   // Preisachse
-  ctx.fillStyle = "#1b1e24"; ctx.fillRect(cw, 0, AX, H);
+  ctx.fillStyle = "#1b1e24"; ctx.fillRect(CW, 0, AX, H);
   ctx.fillStyle = "#8a8f98"; ctx.font = "11px sans-serif"; ctx.textBaseline = "middle";
-  const steps = 6;
-  for (let i = 0; i <= steps; i++) { const k = Math.round(lo + (hi - lo) * i / steps); ctx.fillText(fmt(k), cw + 4, y(k)); }
-  // Risiko-/Chancen-Flaeche
-  ctx.fillStyle = "rgba(239,91,91,0.10)"; ctx.fillRect(cw * 0.78, Math.min(y(st.e), y(st.s)), cw * 0.22, Math.abs(y(st.e) - y(st.s)));
-  ctx.fillStyle = "rgba(60,207,122,0.10)"; ctx.fillRect(cw * 0.78, Math.min(y(st.e), y(st.z)), cw * 0.22, Math.abs(y(st.e) - y(st.z)));
-  line(st.z, "#3ccf7a", fmt(st.z), drag === "z" ? 3 : 2);
-  line(st.s, "#ef5b5b", fmt(st.s), drag === "s" ? 3 : 2);
-  line(st.e, "#f2c14e", fmt(st.e), drag === "e" ? 3 : 2);
+  const span = view.yHi - view.yLo, raw = span / 7;
+  const mag = Math.pow(10, Math.floor(Math.log10(Math.max(1, raw))));
+  const step = [1, 2, 4, 5, 10].map(m => m * mag).find(s_ => s_ >= raw) || 10 * mag;
+  const busy = [y(st.e), y(st.s), y(st.z)];
+  for (let k = Math.ceil(view.yLo / step) * step; k <= view.yHi; k += step) {
+    const py = y(k); if (busy.some(b => Math.abs(b - py) < 14)) continue;
+    ctx.fillText(fmt(k), CW + 4, py);
+  }
+  hline(st.z, "#3ccf7a", fmt(st.z), act === "z" ? 3 : 2);
+  hline(st.s, "#ef5b5b", fmt(st.s), act === "s" ? 3 : 2);
+  hline(st.e, "#f2c14e", fmt(st.e), act === "e" ? 3 : 2);
 }
 
-// --- Ziehen ---
-let drag = null;
+// --- Gesten ---
+const ptr = new Map();
+let mode = null, act = null, last = null, pinch0 = null;
 function pick(py) {
-  let best = null, bd = 30;
+  let best = null, bd = 28;
   for (const k of ["s", "z", "e"]) { const d = Math.abs(y(st[k]) - py); if (d < bd) { bd = d; best = k; } }
   return best;
 }
+function pos(ev) { const r = cv.getBoundingClientRect(); return { x: ev.clientX - r.left, y: ev.clientY - r.top }; }
 cv.addEventListener("pointerdown", ev => {
-  const r = cv.getBoundingClientRect();
-  drag = pick(ev.clientY - r.top);
-  if (drag) { cv.setPointerCapture(ev.pointerId); if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged(); draw(); }
+  cv.setPointerCapture(ev.pointerId);
+  const p = pos(ev); ptr.set(ev.pointerId, p);
+  if (ptr.size === 2) {
+    const [a, b] = [...ptr.values()];
+    mode = "pinch"; act = null;
+    pinch0 = { dx: Math.max(30, Math.abs(a.x - b.x)), dy: Math.max(30, Math.abs(a.y - b.y)), vis: view.vis, lo: view.yLo, hi: view.yHi,
+               useY: Math.abs(a.y - b.y) > 60 };
+    return;
+  }
+  last = p;
+  if (p.x > cw()) { mode = "yscale"; return; }
+  act = pick(p.y);
+  mode = act ? "line" : "pan";
+  if (act && tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
+  draw();
 });
 cv.addEventListener("pointermove", ev => {
-  if (!drag) return;
-  const r = cv.getBoundingClientRect();
-  const k = Math.max(Math.ceil(lo), Math.min(Math.floor(hi), kOf(ev.clientY - r.top)));
-  if (st[drag] === k) return;
-  st[drag] = k;
-  if (drag === "z") st.preset = null;
-  clampAll(drag);
-  update();
+  if (!ptr.has(ev.pointerId)) return;
+  const p = pos(ev); ptr.set(ev.pointerId, p);
+  if (mode === "pinch" && ptr.size === 2) {
+    const [a, b] = [...ptr.values()];
+    view.vis = pinch0.vis * pinch0.dx / Math.max(30, Math.abs(a.x - b.x));
+    if (pinch0.useY) {
+      const f = pinch0.dy / Math.max(30, Math.abs(a.y - b.y)), c = (pinch0.lo + pinch0.hi) / 2, h = (pinch0.hi - pinch0.lo) / 2 * f;
+      view.yLo = c - h; view.yHi = c + h; view.autoY = false;
+    }
+    clampView(); draw(); return;
+  }
+  if (!last) return;
+  const dx = p.x - last.x, dy = p.y - last.y; last = p;
+  if (mode === "line") {
+    const k = Math.round(kOf(p.y));
+    if (st[act] === k) return;
+    st[act] = k; if (act === "z") st.preset = null;
+    clampAll(act); update(); return;
+  }
+  if (mode === "pan") {
+    view.right -= dx / barW();
+    if (Math.abs(dy) > 0) { const t = dy / H * (view.yHi - view.yLo); view.yLo += t; view.yHi += t; view.autoY = false; }
+    clampView(); draw(); return;
+  }
+  if (mode === "yscale") {
+    const f = Math.exp(dy / 160), c = (view.yLo + view.yHi) / 2, h = (view.yHi - view.yLo) / 2 * f;
+    view.yLo = c - h; view.yHi = c + h; view.autoY = false; clampView(); draw();
+  }
 });
-const end = () => { if (drag) { drag = null; draw(); } };
-cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
+function up(ev) {
+  ptr.delete(ev.pointerId);
+  if (ptr.size === 0) { mode = null; act = null; last = null; draw(); }
+  else if (mode === "pinch") { mode = null; last = null; }
+}
+cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+$("zin").onclick = () => { view.vis *= 0.7; if (!view.autoY) { const c = (view.yLo + view.yHi) / 2, h = (view.yHi - view.yLo) / 2 * 0.8; view.yLo = c - h; view.yHi = c + h; } clampView(); draw(); };
+$("zout").onclick = () => { view.vis /= 0.7; if (!view.autoY) { const c = (view.yLo + view.yHi) / 2, h = (view.yHi - view.yLo) / 2 / 0.8; view.yLo = c - h; view.yHi = c + h; } clampView(); draw(); };
+$("zauto").onclick = () => { view.vis = Math.min(60, Math.max(10, n)); view.right = n; view.autoY = true; clampView(); draw(); };
 
 // --- Kontrakte von Hand ---
 $("qMinus").onclick = () => { st.q = Math.max(1, st.q - 1); st.qManual = true; update(); };
@@ -241,7 +368,7 @@ $("sym").onclick = () => {
   st.sy = toMicro ? D.mi : D.w; st.q = toMicro ? st.q * 10 : Math.max(1, Math.round(st.q / 10)); st.qManual = true; update();
 };
 
-// --- Anzeige ---
+// --- Anzeige / Pruefung ---
 function update() {
   const stopT = Math.abs(st.e - st.s), r = Math.abs(st.z - st.e) / Math.max(1, stopT);
   if (!st.qManual) autoQty();
@@ -252,16 +379,21 @@ function update() {
   $("vQty").textContent = `${st.q} ×`;
   $("sym").textContent = st.sy + (D.mi ? " ⇄" : "");
   for (const b of $("chips").children) b.classList.toggle("on", st.preset !== null ? b.dataset.k === st.preset : (b.dataset.k !== "r" && D.zv[b.dataset.k] === st.z));
+  if (cPv) cPv.classList.toggle("on", lay.pv);
+  if (cPh) cPh.classList.toggle("on", lay.today === "ph");
+  if (cPc) cPc.classList.toggle("on", lay.today === "pc");
+  cTtt.classList.toggle("on", lay.ttt); cSd.classList.toggle("on", lay.sd);
   const msgs = []; let bad = false;
   const maxQ = micro ? D.mq * 10 : D.mq;
   if (st.q < 1) { msgs.push(`Risiko ${usd(D.rk)} reicht bei ${stopT} Ticks Stop nicht für 1 Kontrakt.`); bad = true; }
   if (st.q > maxQ) { msgs.push(`Mehr als ${maxQ} Kontrakte – wird abgelehnt.`); bad = true; }
   if (D.tv > 0 && risk > D.rk * 1.1 + 1e-9) { msgs.push(`Risiko ${usd(risk)} über der Grenze ${usd(D.rk)} (+10 %) – wird abgelehnt.`); bad = true; }
+  if (D.ms > 0 && stopT > D.ms) { msgs.push(`Stop ${stopT} Ticks über Max. Stop ${D.ms} – wird abgelehnt.`); bad = true; }
+  if (Math.abs(st.e) > 200) { msgs.push("Einstieg mehr als 200 Ticks vom Vorschlag – wird abgelehnt."); bad = true; }
   if (r < D.mr) msgs.push(`Ziel nur ${r.toLocaleString("de-DE", { maximumFractionDigits: 2 })} R (Mindest-R ${D.mr}).`);
   if (D.bis && Date.now() > Date.parse(D.bis)) { msgs.push("Signal ist abgelaufen."); bad = true; }
   const w = $("warn"); w.style.display = msgs.length ? "block" : "none"; w.className = "warn" + (bad ? " bad" : ""); w.textContent = msgs.join(" ");
   $("send").disabled = bad; $("send").style.opacity = bad ? 0.45 : 1;
-  if (tg) { if (bad) tg.MainButton.hide(); }
   draw();
 }
 
@@ -280,10 +412,9 @@ if (tg) {
   tg.ready(); tg.expand();
   try { tg.disableVerticalSwipes && tg.disableVerticalSwipes(); } catch (e) {}
 }
-range();
 window.addEventListener("resize", resize);
-if (st.q < 1 && !D.q) autoQty();
-resize(); update();
+clampView(); resize(); update();
+}
 </script>
 </body>
 </html>
